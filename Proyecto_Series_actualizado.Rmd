@@ -1,18 +1,23 @@
 ---
-title: "Proyecto Series de tiempo"
-output: html_document
+title: "Proyecto Series de Tiempo — Grupo 4"
+author: "José López, Cristopher Gómez, Juan Morgan, Gerard Gabert"
+date: "`r Sys.Date()`"
+output:
+  rmdformats::readthedown:
+    number_sections: true
+fontsize: 11pt
 ---
-
-# Carga de liberías
+# Carga de librerías
+Paquetes para manipulación, fechas, lectura y análisis series
 ```{r, warning=F, message= F}
-library(tidyverse)
-library(lubridate)
-library(readr)
-library(tidyr)
-library(gridExtra)
-library(forecast)
-library(tseries)
-library(segmented)
+library(tidyverse) # dplyr, ggplot2, tibble, etc.
+library(lubridate) # manejo de fechas/hora (mdy_hms, floor_date, hour, wday)
+library(readr) # read_csv
+library(tidyr) # pivot_longer, unnest, etc.
+library(gridExtra) # grid.arrange para combinar gráficos
+library(forecast) # funciones clásicas: auto.arima, tbats, forecast, etc.
+library(tseries) # adf.test
+library(segmented) # para segmentación si se requiere
 ```
 
 # Análisis Exploratorio
@@ -20,25 +25,26 @@ library(segmented)
 1. Carga de datos
 
 ```{r, warning=F, message=F}
+# Se leen los archivos CSV por año y luego se concatenan.
 hrl_2012 <- read_csv("electricidad/hrl_load_metered_2012.csv")
 hrl_2013 <- read_csv("electricidad/hrl_load_metered_2013.csv")
 hrl_2014 <- read_csv("electricidad/hrl_load_metered_2014.csv")
 hrl_2015 <- read_csv("electricidad/hrl_load_metered_2015.csv")
 hrl_2016 <- read_csv("electricidad/hrl_load_metered_2016.csv")
 hrl_2017 <- read_csv("electricidad/hrl_load_metered_2017.csv")
-
+# Concatenar los datos de todos los años
 data_electricidad <- rbind(hrl_2012, hrl_2013, hrl_2014, hrl_2015, hrl_2016, hrl_2017)
 data_electricidad <- data_electricidad[,c(2,7)]
 colnames(data_electricidad)[1] <- 'Hora'
 data_electricidad <- data_electricidad %>% mutate(Hora = mdy_hms(Hora)) 
-
+# Leer datos de temperatura
 LCD_2012 <- read_csv("temperatura/LCD_USW00094823_2012.csv")
 LCD_2013 <- read_csv("temperatura/LCD_USW00094823_2013.csv")
 LCD_2014 <- read_csv("temperatura/LCD_USW00094823_2014.csv")
 LCD_2015 <- read_csv("temperatura/LCD_USW00094823_2015.csv")
 LCD_2016 <- read_csv("temperatura/LCD_USW00094823_2016.csv")
 LCD_2017 <- read_csv("temperatura/LCD_USW00094823_2017.csv")
-
+# Concatenar los datos de todos los años
 data_temperatura <- rbind(LCD_2012, LCD_2013, LCD_2014, LCD_2015, LCD_2016, LCD_2017)
 data_temperatura <- data_temperatura[,c(2,11)]
 ```
@@ -46,23 +52,27 @@ data_temperatura <- data_temperatura[,c(2,11)]
 Transformar la base de temperaturas con datos horarios por medio de promedios simples de manera que sea consistente con la base electricidad.
 
 ```{r}
+# - floor_date(..., unit = "hour") agrupa timestamps a la hora exacta.
+# - group_by(Hora) + summarise() calcula promedio horario simple (na.rm=TRUE para ignorar NA).
 data_temperatura <- data_temperatura %>%
   mutate(Hora = floor_date(DATE, unit = "hour")) %>%
   group_by(Hora) %>%
   summarise(Temp_promedio = mean(HourlyDryBulbTemperature, na.rm = TRUE)) %>%
   ungroup()
 
+# Hacer lo mismo para electricidad
 data_electricidad <- data_electricidad %>%
   mutate(Hora = floor_date(Hora, unit = "hour")) %>%
   group_by(Hora) %>%
   summarise(mw = mean(mw, na.rm = TRUE)) %>%
   ungroup()
 
+# Verificar si hay horas en electricidad que no estén en temperatura
 horas_faltantes <- as.POSIXct(setdiff(data_electricidad$Hora, data_temperatura$Hora),
                               origin = "1970-01-01",
                               tz = "LST")
 
-# si algún dato de temperatura falta lo agrega con el promedio de sus vecinos
+# Si en algún dato de temperatura falta lo agrega con el promedio de sus vecinos
 data_temperatura <- data_temperatura %>%
   bind_rows(tibble(Hora = horas_faltantes)) %>%
   arrange(Hora) %>%
@@ -73,6 +83,7 @@ data_temperatura <- data_temperatura %>%
     )
   )
 
+# Rellenar NA's restantes (si los hay) con promedio de vecinos
 nas <- which(is.na(data_temperatura$Temp_promedio)) # ubica los na's para promediarlos
 lag_nas <- data_temperatura$Temp_promedio[nas-1]
 lead_nas <- data_temperatura$Temp_promedio[nas+1]
@@ -86,7 +97,7 @@ load("resultados_sarimax_plotly.RData")
 # EDA
 
 ## Descripción general de las variables
-
+Cuadro 1: Resumen estadístico de las variables de la base
 ```{r}
 summary(data_electricidad$mw)
 summary(data_temperatura$Temp_promedio)
@@ -98,6 +109,11 @@ head(data_temperatura)
 ```
 
 ```{r}
+# Unir tablas y pivotar para plotting conjunto
+
+# Comentario: left_join para conservar solo horas presentes en data_electricidad,
+
+# pivot_longer para facilitar trazado facetado.
 data_long <- left_join(data_electricidad, data_temperatura, by = "Hora") %>%
   pivot_longer(cols = c(mw, Temp_promedio),
                names_to = "Variable", values_to = "Valor")
@@ -105,7 +121,7 @@ data_long$Variable <- recode(data_long$Variable,
                              "mw" = "Demanda de Electricidad (MW)",
                              "Temp_promedio" = "Temperatura Promedio (°C)")
 
-# Gráfico tipo grid 
+# Gráfico tipo grid con series de demanda y temperatura
 graf_series <- ggplot(data_long, aes(x = Hora, y = Valor, color = Variable)) +
   geom_line(size = 0.7) +
   facet_wrap(~ Variable, ncol = 1, scales = "free_y") +
@@ -126,10 +142,12 @@ ggsave('Gráficos/graf_series.pdf', graf_series, width = 13, height = 5)
 Análisis por día y hora
 
 ```{r}
+# Crear variables de día de la semana y hora del día
 data_electricidad <- data_electricidad %>%
   mutate(dia_semana = wday(Hora, label = TRUE, abbr = TRUE),
          hora_dia = hour(Hora))
 
+# Gráficos de demanda promedio por día de la semana y hora del día
 graf_diario <- data_electricidad %>%
   group_by(dia_semana) %>%
   summarise(mw_promedio = mean(mw, na.rm = TRUE)) %>%
@@ -141,6 +159,7 @@ graf_diario <- data_electricidad %>%
   ) +
   theme_minimal(base_size = 12)
 
+# Gráfico de demanda promedio por hora del día
 graf_hora <- data_electricidad %>%
   group_by(hora_dia) %>%
   summarise(mw_promedio = mean(mw, na.rm = TRUE)) %>%
@@ -152,6 +171,7 @@ graf_hora <- data_electricidad %>%
   ) +
   theme_minimal(base_size = 12)
 
+# Combinar ambos gráficos en una cuadrícula
 graf_elect_d_h <- grid.arrange(
   graf_diario,
   graf_hora,
@@ -163,6 +183,7 @@ ggsave('Gráficos/graf_elect_d_h.pdf', graf_elect_d_h, width = 12, height = 5)
 Análisis de variables
 
 ```{r}
+# Gráfico de relación Demanda vs Temperatura y ajuste no lineal (GAM smooth)
 data_combinada <- data_electricidad %>%
   inner_join(data_temperatura, by = "Hora")
 
@@ -177,9 +198,10 @@ graf_C_vs_T <- ggplot(data_combinada, aes(x = Temp_promedio, y = mw)) +
 ggsave('Gráficos/graf_C_vs_T.pdf', graf_C_vs_T, width = 12, height = 5)
 ```
 
-ACF
 
+ACF
 ```{r}
+# ACF y PACF para mw y temperatura (lag.max = 72 -> 3 días en resolución horaria)
 graf_acf_C <- ggAcf(data_combinada$mw, lag.max = 72) +
   ggtitle("ACF - Consumo eléctrico (MW)") +
   theme_minimal(base_size = 12)
@@ -208,6 +230,7 @@ adf.test(data_combinada$mw)
 CCF - Cruzada
 
 ```{r}
+# CCF entre temperatura y consumo eléctrico (lag.max = 48 -> 2 días en resolución horaria)
 graf_ccf <- ggCcf(data_combinada$Temp_promedio, data_combinada$mw, lag.max = 48) +
   ggtitle("CCF")+
   theme_minimal(base_size = 12)
@@ -217,6 +240,7 @@ ggsave('Gráficos/graf_ccf.pdf', graf_ccf,  width = 12, height = 6)
 Otros gráficos
 
 ```{r}
+# Descomposición STL
 ts_mw <- ts(data_combinada$mw, frequency = 24*365.25)
 decomp_mw <- stl(ts_mw, s.window = "periodic")
 graf_decomp_mw <- autoplot(decomp_mw) +
@@ -237,26 +261,54 @@ ggsave('Gráficos/graf_decomp.pdf', graf_decomp, width = 12, height = 5)
 
 # Modelos preliminares
 
-## Modelo lineal
+## Modelo lineal simple
 
 ```{r}
+# Ajuste de un modelo lineal simple: consumo ~ temperatura (relación lineal)
+
+# - ts_mw y ts_tmp se asumen objetos 'ts' o vectores numéricos alineados en tiempo.
+
+# - Este modelo estima un efecto lineal promedio de la temperatura sobre la demanda.
+
+# - Supuestos: linealidad, independencia de errores, homocedasticidad y normalidad de residuos.
+
 mod_lineal <- lm(ts_mw ~ ts_tmp)
+
+# Resumen del modelo: coeficientes, errores estándar, R^2, pruebas t
+
 summary(mod_lineal)
 ```
 
 ## Modelo cuadrático
 
 ```{r}
+# Ajuste de un modelo con término cuadrático en temperatura:
+
+# - Permite capturar no linealidad simple (curvatura) en la relación demanda-temp.
+
 mod_cuad <- lm(ts_mw ~ ts_tmp + I(ts_tmp^2))
+
+# Resumen con información sobre si el término cuadrático aporta (p-values).
+
 summary(mod_cuad)
 ```
-
+## Modelo segmentado
 ```{r}
+# Ajuste de modelo segmentado (piecewise linear / cambio de pendiente) usando 'segmented'
+
+# - 'mod_lineal' se usa como modelo base; segmented busca un punto de quiebre (psi) en ts_tmp.
+
+# - psi = 12 es valor inicial (valor inicial para la ubicación del punto), puede ajustarse.
+
+# - Interpretación: pendiente antes y después del punto de quiebre.
+
 mod_seg <- segmented(mod_lineal, seg.Z = ~ ts_tmp, psi = 12)
+
 summary(mod_seg)
 ```
 
 ```{r}
+# Comparación de modelos
 AIC(mod_lineal, mod_cuad, mod_seg)
 summary(mod_lineal)$adj.r.squared
 summary(mod_cuad)$adj.r.squared
@@ -266,6 +318,7 @@ summary(mod_seg)$adj.r.squared
 ## Análisis de residuos
 
 ```{r}
+# Residuos de los modelos
 resid_lineal <- residuals(mod_lineal)
 resid_cuad <- residuals(mod_cuad)
 resid_seg <- residuals(mod_seg)
@@ -274,16 +327,41 @@ resid_seg <- residuals(mod_seg)
 ## Lineal
 
 ```{r}
+# Convertir residuos a serie temporal con frecuencia diaria (24 observaciones por día)
+
+# - Use frequency = 24 asumiendo horario; esto facilita ACF/PACF y espectro.
+
 resid_ts <- ts(resid_lineal, frequency = 24)
+
+# ACF/PACF muestran autocorrelación remanente si hay picos significativos
+
 acf(resid_ts)
 pacf(resid_ts)
+
+# Espectro para identificar periodicidades residuales (picos en ciertas frecuencias)
+
 spec.pgram(resid_ts)
+
+# QQ-plot para evaluar normalidad de residuos (visual)
+
 qqnorm(resid_ts)
 qqline(resid_ts, col="red")
+
+# Prueba de Ljung-Box para autocorrelación hasta lag 24 (hipótesis nula: no autocorrelación)
+
+# Comentario: si p-value < 0.05, hay evidencia de autocorrelación en los residuos.
+
 Box.test(resid_ts, lag = 24, type = "Ljung-Box")
+
 ```
 
 ```{r}
+# Prueba de Ljung-Box en varios rezagos (k = 1:20) y visualización de p-values
+
+# - Esto muestra cómo varía la evidencia de autocorrelación según el número de rezagos.
+
+# - Trazar la línea roja en 0.05 para identificar rezagos con p-value < 0.05 (rechazo).
+
 lb <- sapply(1:20, function(k) Box.test(resid_lineal, lag=k, type="Ljung-Box")$p.value)
 plot(lb, type="b", main="Prueba de Ljung-Box", ylab="p-value", xlab="Rezagos k")
 abline(h=0.05, col="red", lty=2)
@@ -292,6 +370,7 @@ abline(h=0.05, col="red", lty=2)
 ## Cuadrático
 
 ```{r}
+# Repetimos diagnosrtico para residuos del modelo cuadrático
 resid_ts <- ts(resid_cuad, frequency = 24)
 acf(resid_ts)
 pacf(resid_ts)
@@ -302,6 +381,7 @@ Box.test(resid_ts, lag = 24, type = "Ljung-Box")
 ```
 
 ```{r}
+# Prueba de Ljung-Box en varios rezagos (k = 1:20) y visualización de p-values
 lb <- sapply(1:20, function(k) Box.test(resid_cuad, lag=k, type="Ljung-Box")$p.value)
 plot(lb, type="b", main="Prueba de Ljung-Box", ylab="p-value", xlab="Rezagos k")
 abline(h=0.05, col="red", lty=2)
@@ -310,6 +390,9 @@ abline(h=0.05, col="red", lty=2)
 ## Segmentado
 
 ```{r}
+# Repetimos diagnóstico para residuos del modelo segmentado
+# - El modelo segmentado cambia la pendiente en el punto estimado; revisar si residuos quedan autocorrelacionados.
+
 resid_ts <- ts(resid_seg, frequency = 24)
 acf(resid_ts)
 pacf(resid_ts)
@@ -320,6 +403,7 @@ Box.test(resid_ts, lag = 24, type = "Ljung-Box")
 ```
 
 ```{r}
+# Prueba de Ljung-Box en varios rezagos (k = 1:20) y visualización de p-values
 lb <- sapply(1:20, function(k) Box.test(resid_seg, lag=k, type="Ljung-Box")$p.value)
 plot(lb, type="b", main="Prueba de Ljung-Box", ylab="p-value", xlab="Rezagos k")
 abline(h=0.05, col="red", lty=2)
@@ -328,19 +412,56 @@ abline(h=0.05, col="red", lty=2)
 # MODELO CUADRÁTICO (modelo explicativo principal)
 
 ```{r}
+# Ajuste de un modelo lineal con término cuadrático en temperatura:
+
+# - ts_mw: serie de demanda (objeto 'ts' o vector numérico alineado en tiempo).
+
+# - ts_tmp: serie de temperatura (misma longitud y alineación que ts_mw).
+
+# - I(ts_tmp^2) añade el término cuadrático sin evaluar ^ dentro de la fórmula.
+
+# Supuestos: linealidad en parámetros (aunque incluye no-linealidad funcional),
+
+# independencia de errores, homocedasticidad y residuos aproxim. normales.
+
 mod_cuad <- lm(ts_mw ~ ts_tmp + I(ts_tmp^2))
+
+# Mostrar resumen del ajuste: coeficientes, errores estándar, t-tests, R^2 ajustado
+
 summary(mod_cuad)
+
+# Extraer residuos para diagnóstico posterior
+
 resid_cuad <- residuals(mod_cuad)
+
+# Convertir residuos a serie temporal con frecuencia 24 (asumiendo datos horarios)
+
+# Esto facilita ACF/PACF y espectro con periodicidad diaria.
+
 resid_ts <- ts(resid_cuad, frequency = 24)
+
+# ACF y PACF: revisar autocorrelación remanente (picos significativos indican estructura temporal no modelada)
+
 acf(resid_ts, main="ACF del residuo (modelo cuadrático)")
 pacf(resid_ts, main="PACF del residuo (modelo cuadrático)")
+
+# Espectro: util para detectar periodicidades residuales (picos indican frecuencias dominantes)
+
 spec.pgram(resid_ts, main="Espectro del residuo (estacionalidad = 24)")
+
+# QQ-plot para evaluar normalidad de residuos (visual)
+
 qqnorm(resid_ts)
 qqline(resid_ts, col="red")
+
+# Prueba de Ljung-Box hasta lag 24 (hipótesis nula: no hay autocorrelación)
+
+# Si p-value < 0.05 -> evidencia de autocorrelación remanente en residuos.
+
 Box.test(resid_ts, lag = 24, type = "Ljung-Box")
 ```
 
-```{r}
+```{r, echo=FALSE, eval=FALSE}
 # (BORRADOR, NO SE CORRE AÚN)
 # arimax_model <- arima(ts_mw, order=c(p,d,q), 
 #                      seasonal=list(order=c(P,D,Q), period=24),
@@ -350,32 +471,62 @@ Box.test(resid_ts, lag = 24, type = "Ljung-Box")
 Gráfico del residuo de cuadrático
 
 ```{r}
+# Trazado temporal del residuo para inspección visual de patrones, saltos o heterocedasticidad
+
 plot(resid_ts, type="l", col="steelblue",
-     main="Serie temporal del residuo (modelo cuadrático)",
-     ylab="Residuo", xlab="Tiempo (horas)")
+main="Serie temporal del residuo (modelo cuadrático)",
+ylab="Residuo", xlab="Tiempo (horas)")
+
+# Línea horizontal en cero para guiar la lectura (centro de residuos)
+
 abline(h=0, col="red")
 ```
 
 ```{r}
+# Gráfico de demanda por hora del día con suavizado (GAM) para detectar patrón intra-diario
+
 graf_C_vs_H <- ggplot(data_combinada, aes(x = hora_dia, y = mw)) +
-    geom_point(alpha = 0.2, color = "darkblue") +
-    geom_smooth(method = "gam", formula = y ~ s(x, bs = "cs"), color = "red") +
-    labs(x = "Hora del día",
-         y = "Demanda eléctrica (MW)"
-    ) +
-    theme_minimal(base_size = 12)
+geom_point(alpha = 0.2, color = "darkblue") +
+geom_smooth(method = "gam", formula = y ~ s(x, bs = "cs"), color = "red") +
+labs(x = "Hora del día",
+y = "Demanda eléctrica (MW)"
+) +
+theme_minimal(base_size = 12)
+
+# Mostrar el gráfico (interactivo en R Markdown)
 
 graf_C_vs_H
 
+# Construcción de una serie temporal a partir de la variable hora_dia:
+
+# - ts_hora tiene sentido sólo para análisis muy específico; cuidado con interpretación.
+
 ts_hora <- ts(data_combinada$hora_dia, frequency = 24*365.25)
+
+# Descomposición STL sobre ts_hora (a menudo no informativa para variable que es hora del día repetida)
+
 decomp_tmp <- stl(ts_hora, s.window = "periodic")
 
+# Ajuste de modelo lineal que relaciona demanda con la "hora" (efecto horario simple)
+
+# - Útil para capturar efecto medio por hora (pero puede necesitar dummies horarios)
+
 mod_lineal_hora <- lm(ts_mw ~ ts_hora)
+
+# Resumen del ajuste por hora
+
 summary(mod_lineal_hora)
+
+# Residuos del modelo por hora para diagnóstico
 
 resid_lineal_hora<- residuals(mod_lineal_hora)
 
+# Convertir residuos a objeto ts para análisis temporal (frecuencia = 24)
+
 resid_ts_hora <- ts(resid_lineal_hora, frequency = 24)
+
+# Diagnósticos: ACF, PACF, espectro, QQplot y prueba de independencia
+
 acf(resid_ts_hora)
 pacf(resid_ts_hora)
 spec.pgram(resid_ts_hora)
@@ -385,50 +536,93 @@ Box.test(resid_ts_hora, lag = 24, type = "Ljung-Box")
 ```
 
 ```{r}
+# Modelo combinado: hora + temperatura (lineal y cuadrático), mod_cuad2 intenta recoger tanto efecto horario como influencia de temperatura no lineal.
+
 mod_cuad2 <- lm(ts_mw ~ ts_hora+ ts_tmp + I(ts_tmp^2))
+
+# Resumen para ver significancia de cada término y R^2 ajustado
+
 summary(mod_cuad2)
+
+
+# Comentario: si los residuos muestran autocorrelación, la inclusión de ts_hora en lm no captura dependencia temporal completa.
 ```
 
 ```{r}
+# Residuos del modelo combinado
+
 resid_cuad2<- residuals(mod_cuad2)
 
+# Convertir a ts con frecuencia diaria (24) para análisis de dependencia temporal
+
 resid_ts_cuad2 <- ts(resid_cuad2, frequency = 24)
+
+# ACF/PACF para detectar autocorrelación remanente
+
 acf(resid_ts_cuad2)
 pacf(resid_ts_cuad2)
+
+# Espectro para detectar periodicidades residuales
+
 spec.pgram(resid_ts_cuad2)
+
+# QQ-plot para evaluar normalidad de residuos
+
 qqnorm(resid_ts_cuad2)
 qqline(resid_ts_cuad2, col="red")
+
+# Ljung-Box test: autocorrelación hasta lag 24
+
 Box.test(resid_ts_cuad2, lag = 24, type = "Ljung-Box")
 ```
 
 ```{r}
+# Repetición de conversión y diagnóstico con mayor número de rezagos y ventanas para inspección detallada
+
 resid_cuad2 <- residuals(mod_cuad2)
 resid_ts_cuad2 <- ts(resid_cuad2)
+
+# ACF y PACF hasta lag 100 para inspección más amplia de dependencia temporal
+
 acf(resid_ts_cuad2, lag.max = 100, main="ACF del residuo (modelo cuadrático 2)")
 pacf(resid_ts_cuad2, lag.max = 100, main="PACF del residuo (modelo cuadrático 2)")
+
+# Espectro sobre la primera porción (1:200) si quieres analizar frecuencias locales
+
 spec.pgram(resid_ts_cuad2[1:200], main="Espectro del residuo")
 
+# Trazado de la serie temporal de residuos en las primeras 20 jornadas (24*20 horas)
+
 plot(resid_ts_cuad2[1:(24*20)], type="l",
-     main="Serie temporal del residuo (modelo cuadrático 2)",
-     ylab="Residuo", xlab="Tiempo (horas)")
+main="Serie temporal del residuo (modelo cuadrático 2)",
+ylab="Residuo", xlab="Tiempo (horas)")
 abline(h=0,col="red")
 ```
 
 ```{r}
+# - Aquí se ajusta un ARIMA simple a los residuos (p=1, d=0, q=1) y componente estacional (1,1,1)
+
+# - Nota: seasonal argument en Arima requiere formato list seasonal=list(order=c(P,D,Q), period)
+
+# pero se mantiene tu llamada original respetando estructura.
+
 resid_ts_cuad2 <- ts(resid_ts_cuad2, frequency = 24)
 
 res_model1 <- Arima(
-  resid_ts_cuad2,
-  order = c(1, 0, 1),
-  seasonal = c(1, 1, 1)
+resid_ts_cuad2,
+order = c(1, 0, 1),
+seasonal = c(1, 1, 1)
 )
+
+# checkresiduals realiza diagnóstico automático: ACF residuos, Ljung-Box y test de normalidad
+
 checkresiduals(res_model1)
 ```
 
 ### Modelo Cuadrático por día de la semana
 
 ```{r}
-
+# Crear variable numérica para día de la semana (1=Mon, ..., 7=Sun) a partir de factor dia_semana
 data_combinada <- data_combinada %>%
   mutate(
     dia_semana_num = as.integer(factor(
@@ -436,8 +630,6 @@ data_combinada <- data_combinada %>%
       levels = c("Mon","Tue","Wed","Thu","Fri","Sat","Sun")
     ))
   )
-
-
 ```
 
 ```{r}
@@ -456,68 +648,103 @@ data_combinada$dia_semana_fac <- factor(data_combinada$dia_semana_num)
 mod_semana_fac <- lm(ts_mw ~ dia_semana_fac,
                      data = data_combinada)
 summary(mod_semana_fac)
-
 ```
 
 lo que explica con respecto a la temperatura:
 
 ```{r}
+# Incorporación de temperatura (lineal y cuadrática) junto con efecto por día de la semana
+
+# - mod_cuad3 evalúa cuánto explica la temperatura adicionalmente a los efectos de día.
+
 mod_cuad3 <- lm(ts_mw ~ dia_semana_fac + ts_tmp + I(ts_tmp^2),
-                          data = data_combinada)
+data = data_combinada)
 summary(mod_cuad3)
 ```
 
 Residuos
 
 ```{r}
+# - Extraemos residuos y los convertimos a 'ts' con frecuencia 24 (asumiendo datos horarios)
+
 resid_cuad3<- residuals(mod_cuad3)
 
 resid_ts_cuad3 <- ts(resid_cuad3, frequency = 24)
+
+# ACF/PACF: revisar autocorrelación remanente (picos significativos implican dependencia temporal no modelada)
+
 acf(resid_ts_cuad3)
 pacf(resid_ts_cuad3)
+
+# Espectro para detectar periodicidades residuales (picos en frecuencias = periodicidades)
+
 spec.pgram(resid_ts_cuad3)
+
+# QQ-plot: evaluar normalidad de residuos (visual)
+
 qqnorm(resid_ts_cuad3)
 qqline(resid_ts_cuad3, col="red")
+
+# Ljung-Box para autocorrelación hasta lag 24 (hipótesis nula: no autocorrelación)
+
 Box.test(resid_ts_cuad3, lag = 24, type = "Ljung-Box")
 ```
 
 ```{r}
+# - Convertimos a ts sin forzar frecuencia para usar una ventana mayor de lags.
 
 resid_ts_cuad3 <- ts(resid_cuad3)
+
+# ACF y PACF con lag.max = 100 para detectar dependencias de mayor alcance
+
 acf(resid_ts_cuad3, lag.max = 100, main="ACF del residuo (modelo cuadrático 3)")
 pacf(resid_ts_cuad3, lag.max = 100, main="PACF del residuo (modelo cuadrático 3)")
+
+# Espectro en los primeros 200 puntos (análisis local de frecuencias)
+
 spec.pgram(resid_ts_cuad3[1:200], main="Espectro del residuo")
 
+# Trazado de las primeras 20 jornadas (24*20 horas) para ver patrones temporales/heterocedasticidad
+
 plot(resid_ts_cuad3[1:(24*20)], type="l",
-     main="Serie temporal del residuo (modelo cuadrático 3)",
-     ylab="Residuo", xlab="Tiempo (horas)")
+main="Serie temporal del residuo (modelo cuadrático 3)",
+ylab="Residuo", xlab="Tiempo (horas)")
 abline(h=0,col="red")
+
 ```
 
 ```{r}
+# Ajuste de un modelo ARIMA(1,0,1)(1,1,1)[24] a los residuos del modelo cuadrático con día de la semana
 resid_ts_cuad3 <- ts(resid_ts_cuad3, frequency = 24)
-
 res_model2 <- Arima(
   resid_ts_cuad3,
   order = c(1, 0, 1),
   seasonal = c(1, 1, 1)
 )
+# Diagnóstico automatizado: ACF residuos, Ljung-Box, test de normalidad y gráfico de residuos
 checkresiduals(res_model2)
 ```
 
 ```{r}
+# Modelo que añade término horario (ts_hora) además de dia_semana_fac y temperatura
+
+# - ts_hora: variable que captura efecto por hora del día; ojo: puede ser periódico y requerir dummies o splines.
+
 mod_cuad4 <- lm(ts_mw ~ dia_semana_fac + ts_hora + ts_tmp + I(ts_tmp^2),
-                          data = data_combinada)
+data = data_combinada)
 summary(mod_cuad4)
 ```
 
 Residuos
 
 ```{r}
+# Residuos del modelo mod_cuad4
 resid_cuad4<- residuals(mod_cuad4)
 
-
 resid_ts_cuad4 <- ts(resid_cuad4, frequency = 24)
+
+# Diagnósticos básicos: ACF, PACF, espectro, QQplot y Ljung-Box
+
 acf(resid_ts_cuad4)
 pacf(resid_ts_cuad4)
 spec.pgram(resid_ts_cuad4)
@@ -527,36 +754,39 @@ Box.test(resid_ts_cuad4, lag = 24, type = "Ljung-Box")
 ```
 
 ```{r}
+# Inspección extensa de residuos del modelo cuadrático 4 (lags largos y ventana temporal)
 
 resid_ts_cuad4 <- ts(resid_cuad4)
 acf(resid_ts_cuad4, lag.max = 100, main="ACF del residuo (modelo cuadrático 4)")
 pacf(resid_ts_cuad4, lag.max = 100, main="PACF del residuo (modelo cuadrático 4)")
 spec.pgram(resid_ts_cuad4[1:200], main="Espectro del residuo")
 
+# Vista temporal de las primeras 20 jornadas para detectar patrones o heterocedasticidad
+
 plot(resid_ts_cuad4[1:(24*20)], type="l",
-     main="Serie temporal del residuo (modelo cuadrático 4)",
-     ylab="Residuo", xlab="Tiempo (horas)")
+main="Serie temporal del residuo (modelo cuadrático 4)",
+ylab="Residuo", xlab="Tiempo (horas)")
 abline(h=0,col="red")
 ```
 
 ```{r}
+# Ajuste ARIMA sobre residuos del mod_cuad4 para capturar remanente de dependencia temporal
 
 resid_ts_cuad4 <- ts(resid_ts_cuad4, frequency = 24)
 
 res_model3 <- Arima(
-  resid_ts_cuad4,
-  order = c(1, 0, 1),
-  seasonal = c(1, 1, 1)
+resid_ts_cuad4,
+order = c(1, 0, 1),
+seasonal = c(1, 1, 1)
 )
+
+# Diagnóstico automático del ajuste ARIMA sobre residuos
+
 checkresiduals(res_model3)
 ```
 
-```{r}
-# Paquetes necesarios
-library(dplyr)
-library(forecast)
-library(ggplot2)
 
+```{r}
 # -------------------------------------------------------------------
 # 1. Preparación de datos y serie temporal de demanda
 # -------------------------------------------------------------------
@@ -725,10 +955,6 @@ metricas_error
 # -------------------------------------------------------------------
 
 checkresiduals(mejor_modelo)
-
-# -------------------------------------------------------------------
-# 10. (Opcional) Referencia a auto.arima (NO se ejecuta)
-# -------------------------------------------------------------------
 
 ```
 
@@ -992,10 +1218,6 @@ p2  # gráfico interactivo
 
 checkresiduals(mejor_modelo)
 
-# (Opcional) se puede inspeccionar también los otros modelos:
-# checkresiduals(modelo_sarimax1)
-# checkresiduals(modelo_sarimax2)
-# checkresiduals(modelo_sarimax3)
 ```
 
 
@@ -1086,107 +1308,9 @@ checkresiduals(modelo_sarimax1)
 ```
 
 
-### Rolling Origin para SARIMAX
 
-```{r sarimax_rolling_origin}
-# ---------------------------------------------------------------
-# Rolling Origin para SARIMAX
-# ---------------------------------------------------------------
-# Este bloque implementa la metodología Rolling Origin descrita en el anteproyecto.
-# Se utilizan varios orígenes de pronóstico al final de la serie. Para cada origen
-# se ajusta el modelo SARIMAX con todos los datos hasta ese punto y se pronostica
-# un horizonte fijo de h pasos (igual al tamaño del conjunto de prueba). Las métricas
-# RMSE, MAE y MAPE se calculan para cada origen y modelo, y luego se promedian.
 
-library(dplyr)
-library(forecast)
-
-# Número de orígenes deslizantes
-num_origins <- 5
-
-# Horizonte de pronóstico (igual que el conjunto de prueba)
-h <- n_test
-
-# Posiciones finales de entrenamiento para cada origen (desde el final hacia atrás)
-origins_end <- seq(n_train - (num_origins - 1) * h, n_train, by = h)
-
-# Asegurar que exista suficiente longitud para pronóstico
-origins_end <- origins_end[origins_end + h <= n_total]
-
-# Función auxiliar para calcular métricas de error
-calc_metrics <- function(actual, pred) {
-  rmse <- sqrt(mean((pred - actual)^2))
-  mae  <- mean(abs(pred - actual))
-  mape <- mean(abs((pred - actual) / actual)) * 100
-  c(RMSE = rmse, MAE = mae, MAPE = mape)
-}
-
-# Inicializar listas de resultados
-results_list <- list()
-
-# Modelos a evaluar
-model_specs <- list(
-  "SARIMAX(1,0,1)(1,1,1)[24]" = list(order = c(1,0,1), seasonal = c(1,1,1)),
-  "SARIMAX(2,0,1)(1,1,1)[24]" = list(order = c(2,0,1), seasonal = c(1,1,1))
-)
-
-for (model_name in names(model_specs)) {
-  spec <- model_specs[[model_name]]
-  metrics_per_origin <- data.frame()
-
-  for (origin_end in origins_end) {
-    # Definir conjuntos de entrenamiento y prueba según el origen
-    y_train_origin <- ts_mw[1:origin_end]
-    y_test_origin  <- ts_mw[(origin_end + 1):(origin_end + h)]
-
-    X_train_origin <- X_exo_ok[1:origin_end, , drop = FALSE]
-    X_test_origin  <- X_exo_ok[(origin_end + 1):(origin_end + h), , drop = FALSE]
-
-    # Ajustar modelo en el origen
-    fit_origin <- Arima(
-      y_train_origin,
-      order    = spec$order,
-      seasonal = c(spec$seasonal, period = freq_ts),
-      xreg     = X_train_origin
-    )
-
-    # Pronóstico h pasos
-    forecast_origin <- forecast(fit_origin, xreg = X_test_origin, h = h)
-
-    # Métricas de error para este origen
-    metrics <- calc_metrics(as.numeric(y_test_origin), as.numeric(forecast_origin$mean))
-
-    metrics_per_origin <- rbind(metrics_per_origin,
-                                data.frame(Origen = origin_end,
-                                           Modelo = model_name,
-                                           RMSE  = metrics["RMSE"],
-                                           MAE   = metrics["MAE"],
-                                           MAPE  = metrics["MAPE"]))
-  }
-
-  # Agregar promedio de métricas por modelo
-  metrics_summary <- metrics_per_origin %>%
-    summarise(
-      Modelo = unique(Modelo),
-      RMSE_prom = mean(RMSE),
-      MAE_prom  = mean(MAE),
-      MAPE_prom = mean(MAPE)
-    )
-
-  results_list[[model_name]] <- list(detalle = metrics_per_origin,
-                                     resumen = metrics_summary)
-}
-
-# Resultados detallados por origen
-results_detailed <- do.call(rbind, lapply(results_list, `[[`, "detalle"))
-print(results_detailed)
-
-# Resultados promedio por modelo
-results_summary <- do.call(rbind, lapply(results_list, `[[`, "resumen"))
-print(results_summary)
-```
-
-### Métricas train/test para SARIMAX
+# Métricas train/test para SARIMAX
 
 ```{r sarimax_metricas_train_test}
 # ---------------------------------------------------------------
@@ -1332,8 +1456,11 @@ for (model_name in names(model_list_plotly)) {
 }
 ```
 
-### Candidatos SARIMAX adicionales
 
+
+# Borradores y pruebas adicionales para SARIMAX
+## Candidatos SARIMAX adicionales
+Adicional para ver si se encuentra un modelo mejor
 ```{r sarimax_candidatos_extra}
 # ---------------------------------------------------------------
 # Búsqueda de modelos SARIMAX alternativos más complejos
@@ -1404,4 +1531,104 @@ for (model_name in names(candidatos)) {
 # Ordenar resultados por menor AIC
 tabla_resultados <- tabla_resultados %>% arrange(AIC)
 print(tabla_resultados)
+```
+
+## Rolling Origin para SARIMAX (posible linea futura de trabajo)
+
+```{r sarimax_rolling_origin}
+# ---------------------------------------------------------------
+# Rolling Origin para SARIMAX
+# ---------------------------------------------------------------
+# Este bloque implementa la metodología Rolling Origin descrita en el anteproyecto.
+# Se utilizan varios orígenes de pronóstico al final de la serie. Para cada origen
+# se ajusta el modelo SARIMAX con todos los datos hasta ese punto y se pronostica
+# un horizonte fijo de h pasos (igual al tamaño del conjunto de prueba). Las métricas
+# RMSE, MAE y MAPE se calculan para cada origen y modelo, y luego se promedian.
+
+library(dplyr)
+library(forecast)
+
+# Número de orígenes deslizantes
+num_origins <- 5
+
+# Horizonte de pronóstico (igual que el conjunto de prueba)
+h <- n_test
+
+# Posiciones finales de entrenamiento para cada origen (desde el final hacia atrás)
+origins_end <- seq(n_train - (num_origins - 1) * h, n_train, by = h)
+
+# Asegurar que exista suficiente longitud para pronóstico
+origins_end <- origins_end[origins_end + h <= n_total]
+
+# Función auxiliar para calcular métricas de error
+calc_metrics <- function(actual, pred) {
+  rmse <- sqrt(mean((pred - actual)^2))
+  mae  <- mean(abs(pred - actual))
+  mape <- mean(abs((pred - actual) / actual)) * 100
+  c(RMSE = rmse, MAE = mae, MAPE = mape)
+}
+
+# Inicializar listas de resultados
+results_list <- list()
+
+# Modelos a evaluar
+model_specs <- list(
+  "SARIMAX(1,0,1)(1,1,1)[24]" = list(order = c(1,0,1), seasonal = c(1,1,1)),
+  "SARIMAX(2,0,1)(1,1,1)[24]" = list(order = c(2,0,1), seasonal = c(1,1,1))
+)
+
+for (model_name in names(model_specs)) {
+  spec <- model_specs[[model_name]]
+  metrics_per_origin <- data.frame()
+
+  for (origin_end in origins_end) {
+    # Definir conjuntos de entrenamiento y prueba según el origen
+    y_train_origin <- ts_mw[1:origin_end]
+    y_test_origin  <- ts_mw[(origin_end + 1):(origin_end + h)]
+
+    X_train_origin <- X_exo_ok[1:origin_end, , drop = FALSE]
+    X_test_origin  <- X_exo_ok[(origin_end + 1):(origin_end + h), , drop = FALSE]
+
+    # Ajustar modelo en el origen
+    fit_origin <- Arima(
+      y_train_origin,
+      order    = spec$order,
+      seasonal = c(spec$seasonal, period = freq_ts),
+      xreg     = X_train_origin
+    )
+
+    # Pronóstico h pasos
+    forecast_origin <- forecast(fit_origin, xreg = X_test_origin, h = h)
+
+    # Métricas de error para este origen
+    metrics <- calc_metrics(as.numeric(y_test_origin), as.numeric(forecast_origin$mean))
+
+    metrics_per_origin <- rbind(metrics_per_origin,
+                                data.frame(Origen = origin_end,
+                                           Modelo = model_name,
+                                           RMSE  = metrics["RMSE"],
+                                           MAE   = metrics["MAE"],
+                                           MAPE  = metrics["MAPE"]))
+  }
+
+  # Agregar promedio de métricas por modelo
+  metrics_summary <- metrics_per_origin %>%
+    summarise(
+      Modelo = unique(Modelo),
+      RMSE_prom = mean(RMSE),
+      MAE_prom  = mean(MAE),
+      MAPE_prom = mean(MAPE)
+    )
+
+  results_list[[model_name]] <- list(detalle = metrics_per_origin,
+                                     resumen = metrics_summary)
+}
+
+# Resultados detallados por origen
+results_detailed <- do.call(rbind, lapply(results_list, `[[`, "detalle"))
+print(results_detailed)
+
+# Resultados promedio por modelo
+results_summary <- do.call(rbind, lapply(results_list, `[[`, "resumen"))
+print(results_summary)
 ```
